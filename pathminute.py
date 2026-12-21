@@ -1,7 +1,35 @@
 """Estimate the critical path of a build from task timings. Never runs tasks."""
-import argparse, json, html, os, stat
+import argparse, json, html, stat
 from pathlib import Path
 from graphlib import TopologicalSorter, CycleError
+
+
+import os
+import hashlib
+import base64
+
+
+def regular(path):
+    # Limit input before parsing and check the descriptor that is actually read.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("Expected a regular file")
+        raw = source.read(2097153)
+    if len(raw) > 2097152:
+        raise ValueError("Input exceeds 2 MiB")
+    return raw
+
+
+def reject_constant(_):
+    raise ValueError("Nonstandard JSON number")
+
+
+def page(doc):
+    text = report(doc)
+    css = text.split('<style>', 1)[1].split('</style>', 1)[0]
+    digest = base64.b64encode(hashlib.sha256(css.encode('utf-8')).digest()).decode('ascii')
+    return text.replace("'unsafe-inline'", "'sha256-" + digest + "'", 1)
 
 def unique(items):
     if len(dict(items)) != len(items):
@@ -37,7 +65,7 @@ def analyze(data):
                 tasks=[dict(name=k,start=finish[k]-data[k]['ms'],finish=finish[k],
                             slack=latest[k]-finish[k],needs=parents[k]) for k in order])
 
-def page(doc):
+def report(doc):
     def card(t):
         title=html.escape(t['name'])
         deps=html.escape(', '.join(t['needs']) or 'None')
@@ -54,13 +82,8 @@ def page(doc):
 {''.join(map(card,doc['tasks']))}</main></html>"""
 
 def load(path):
-    if not stat.S_ISREG(Path(path).lstat().st_mode):
-        raise ValueError("Expected a regular file")
-    with open(path,'rb') as f:
-        raw=f.read(2097153)
-    if len(raw)>2097152:
-        raise ValueError("Report exceeds 2 MiB")
-    return json.loads(raw.decode('utf8'),object_pairs_hook=unique)
+    raw = regular(path)
+    return json.loads(raw.decode('utf8'),object_pairs_hook=unique, parse_constant=reject_constant)
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
@@ -71,4 +94,4 @@ if __name__=='__main__':
         doc=analyze(load(args.input))
         print(page(doc) if args.html else json.dumps(doc,indent=2))
     except (OSError,ValueError,RecursionError) as e:
-        cli.error(str(e))
+        cli.error(str(e) if type(e) is ValueError else "Invalid or unreadable input")
